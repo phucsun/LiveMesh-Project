@@ -2420,7 +2420,7 @@ def run_identity_scoring(source_bytes: bytes, lp_video_bytes: bytes) -> str:
             "overall_verdict":   _verdict(mean_sim),
         },
         "source_path": "source",
-        "backend":     "InsightFace buffalo_l (ArcFace R100)",
+        "backend":     "InsightFace buffalo_l (ArcFace R50)",
     })
 
 
