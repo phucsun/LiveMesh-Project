@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 import modal
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi import FastAPI, File, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
@@ -1081,40 +1081,19 @@ _TEETH_ENABLED = False
 
 _EMOTION_USE_3DMM  = True
 
-DEFAULT_SEG_PARAMS = {
+SEG_PARAMS = {
     "min_conf": 0.40,
     "lookahead_sec": 0.50,
     "apex_w_conf": 0.60,
-    "split_runs": 1,
     "split_min_sec": 1.0,
     "split_prominence": 0.10,
 }
-_SEG_RANGE = {"min_conf": (0.15, 0.95), "lookahead_sec": (0.0, 2.0),
-              "apex_w_conf": (0.0, 1.0),
-              "split_runs": (0, 1), "split_min_sec": (0.2, 10.0), "split_prominence": (0.0, 1.0)}
-
-
-def _resolve_seg_params(p=None):
-    out = dict(DEFAULT_SEG_PARAMS)
-    for k, v in (p or {}).items():
-        if k not in out or v is None or v == "":
-            continue
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
-            continue
-        lo, hi = _SEG_RANGE[k]
-        out[k] = min(hi, max(lo, v))
-    out["split_runs"] = int(round(out["split_runs"]))
-    return out
-
-
 def _split_label_runs(segments, frame_conf, region_norm, region_w, region_order, fps,
                       sp, w_conf, labels):
     import numpy as np
     from scipy.signal import find_peaks, savgol_filter
 
-    if not sp.get("split_runs") or not segments:
+    if not segments:
         return segments
     T = len(frame_conf)
     min_len = sp["split_min_sec"] * fps
@@ -1168,11 +1147,6 @@ def _split_label_runs(segments, frame_conf, region_norm, region_w, region_order,
     return out
 
 
-def _split_params(params):
-    params = params or {}
-    seg = params.get("segmentation") or {}
-    sc = params.get("scoring") or {}
-    return seg, (json.dumps(sc) if sc else "")
 _EMOTION_3DMM_NORM = "clip"
 
 _MA3D_VIDEO_CKPT    = "video_best_dfew_uniform_pos_freq_best_uar.pth"
@@ -1597,7 +1571,7 @@ def run_deca_encode(video_bytes: bytes) -> bytes:
 )
 def run_emotion_detection(driving_bytes: bytes, params_npy: bytes = b"", norm: str = "clip",
                           ckpt: str = "", win_sec: float = 0.0, return_flow: bool = False,
-                          seg_params: dict = None, return_frames: bool = False):
+                          return_frames: bool = False):
     import io, os, sys, shutil, tempfile
     import numpy as np
     import torch
@@ -1863,7 +1837,7 @@ def run_emotion_detection(driving_bytes: bytes, params_npy: bytes = b"", norm: s
     frame_conf    = smooth_probs.max(axis=1)
 
     NEUTRAL_ID  = 6
-    _sp = _resolve_seg_params(seg_params)
+    _sp = SEG_PARAMS
     MIN_CONF    = _sp["min_conf"]
     EXPAND      = int(round(fps * _sp["lookahead_sec"]))
     W_CONF      = _sp["apex_w_conf"]
@@ -2218,14 +2192,6 @@ def run_face_flow(video_bytes: bytes) -> str:
                        "valid": valid})
 
 
-@app.function(image=scoring_image, timeout=60)
-def scoring_param_defaults() -> str:
-    import json, sys
-    sys.path.insert(0, "/pkg")
-    from scoring3d.performance import DEFAULT_PARAMS
-    return json.dumps(DEFAULT_PARAMS)
-
-
 @app.function(image=scoring_image, timeout=600, volumes={WEIGHTS_DIR: weights_vol})
 def run_expression_scoring(
     teacher_codes_json: str,
@@ -2234,7 +2200,6 @@ def run_expression_scoring(
     student_segments_json: str,
     teacher_flow_json: str = "",
     student_flow_json: str = "",
-    params_json: str = "",
 ) -> str:
     import json, sys
     sys.path.insert(0, "/pkg")
@@ -2258,8 +2223,7 @@ def run_expression_scoring(
     try:
         t_flow = json.loads(teacher_flow_json) if teacher_flow_json else None
         s_flow = json.loads(student_flow_json) if student_flow_json else None
-        prm = json.loads(params_json) if params_json else None
-        out = score_expression(t_segs, s_segs, flame, regions, t_codes, s_codes, t_flow, s_flow, prm)
+        out = score_expression(t_segs, s_segs, flame, regions, t_codes, s_codes, t_flow, s_flow)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -2570,7 +2534,7 @@ def _concat_segments(chunk_segments, offsets, fps=25.0):
 
 @app.function(image=base_image, timeout=1500)
 def run_mesh_chunk(source_bytes: bytes, video_bytes: bytes, chunk_index: int,
-                   lp_video_bytes: bytes = b"", seg_params: dict = None):
+                   lp_video_bytes: bytes = b""):
     import json, time
 
     t0 = time.time()
@@ -2603,7 +2567,7 @@ def run_mesh_chunk(source_bytes: bytes, video_bytes: bytes, chunk_index: int,
     t2 = time.time()
     try:
         emotion_json = run_emotion_detection.remote(
-            expr_video, params, _EMOTION_3DMM_NORM, seg_params=seg_params)
+            expr_video, params, _EMOTION_3DMM_NORM)
     except Exception as exc:
         print(f"[Chunk {chunk_index}] emotion failed (non-fatal): {exc}")
         emotion_json = json.dumps([])
@@ -2644,10 +2608,9 @@ def concat_video_chunks(parts: list[bytes]):
 
 
 @app.function(image=base_image, timeout=3600)
-def run_deferred_video_evaluation(job_id: str, student_bytes: bytes, params: dict = None):
+def run_deferred_video_evaluation(job_id: str, student_bytes: bytes):
     import json, time
 
-    seg_params, scoring_params_json = _split_params(params)
     t_eval0 = time.time()
     ev_t = {}
 
@@ -2675,7 +2638,7 @@ def run_deferred_video_evaluation(job_id: str, student_bytes: bytes, params: dic
         student_params = (_result_or(student_params_call, b"", "practice DECA parameters")
                           if student_params_call is not None else b"")
         student_emotion_call = run_emotion_detection.spawn(
-            student_bytes, student_params, _EMOTION_3DMM_NORM, seg_params=seg_params)
+            student_bytes, student_params, _EMOTION_3DMM_NORM)
 
         teacher_codes_json = json.dumps(vr.get("codes") or {})
         teacher_segments_json = json.dumps(vr.get("segments") or [])
@@ -2689,24 +2652,19 @@ def run_deferred_video_evaluation(job_id: str, student_bytes: bytes, params: dic
             "student": json.loads(student_codes_json or "{}"),
         })
         results[f"gaze_p_{job_id}"] = _result_or(student_gaze_call, "{}", "practice gaze")
-        evaluations[f"inputs_{job_id}"] = json.dumps({
-            "teacher_segments": teacher_segments_json, "student_segments": student_segments_json,
-            "teacher_flow": teacher_flow_json, "student_flow": student_flow_json,
-        })
 
         t_score0 = time.time()
         try:
             payload["expression"] = json.loads(run_expression_scoring.remote(
                 teacher_codes_json, student_codes_json,
                 teacher_segments_json, student_segments_json,
-                teacher_flow_json, student_flow_json, scoring_params_json))
+                teacher_flow_json, student_flow_json))
             ev_t["2D+3D scoring (own duration)"] = round(time.time() - t_score0, 2)
         except Exception as e_expr:
             print(f"[Eval:{job_id}] expression scoring failed (non-fatal): {e_expr}")
             payload["expression"] = {"error": str(e_expr)[:300]}
         ev_t["evaluation_total_s"] = round(time.time() - t_eval0, 2)
         payload["timings"] = ev_t
-        payload["params"] = params or {}
         payload["evaluation_pending"] = False
         evaluations[job_id] = json.dumps(payload)
         print(f"[Eval:{job_id}] practice assessment saved; timings {ev_t}")
@@ -2730,10 +2688,9 @@ def run_deferred_video_evaluation(job_id: str, student_bytes: bytes, params: dic
 
 @app.function(image=base_image, timeout=7200)
 def run_chunked_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes,
-                         student_bytes: bytes = b"", params: dict = None):
+                         student_bytes: bytes = b""):
     import concurrent.futures, time
 
-    seg_params, _ = _split_params(params)
     t_job0 = time.time()
     timings = {"chunks": {}}
     try:
@@ -2760,8 +2717,7 @@ def run_chunked_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes,
                     lp_bytes = results[f"lp_input_chunk_{job_id}_{idx}"]
                 except KeyError:
                     lp_bytes = b""
-                batch.append((idx, run_mesh_chunk.spawn(source_bytes, chunk_bytes, idx, lp_bytes,
-                                                        seg_params)))
+                batch.append((idx, run_mesh_chunk.spawn(source_bytes, chunk_bytes, idx, lp_bytes)))
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 waiting = {pool.submit(call.get): idx for idx, call in batch}
@@ -2844,10 +2800,9 @@ def run_chunked_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes,
             "evaluation_deferred": has_eval,
             "evaluation_pending": has_eval,
             "timings": timings,
-            "params": params or {},
         }
         if has_eval:
-            run_deferred_video_evaluation.spawn(job_id, student_bytes, params)
+            run_deferred_video_evaluation.spawn(job_id, student_bytes)
     except Exception as exc:
         jobs[job_id] = {
             "status": "error", "message": str(exc)[:500], "chunked": True,
@@ -2855,9 +2810,7 @@ def run_chunked_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes,
 
 
 @app.function(image=base_image, timeout=1800)
-def run_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes, student_bytes: bytes = b"",
-                 params: dict = None):
-    seg_params, scoring_params_json = _split_params(params)
+def run_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes, student_bytes: bytes = b""):
     mesh_published = False
     try:
         has_eval = bool(student_bytes)
@@ -2882,7 +2835,7 @@ def run_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes, student
                 return b""
 
         emotion_call = run_emotion_detection.spawn(
-            driving_bytes, _params("teacher"), _EMOTION_3DMM_NORM, seg_params=seg_params)
+            driving_bytes, _params("teacher"), _EMOTION_3DMM_NORM)
 
         video_emotion_call = None
         if _EMOTION_VIDEO_TRACK:
@@ -2893,8 +2846,7 @@ def run_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes, student
         student_codes_call = None
         if has_eval:
             student_emotion_call = run_emotion_detection.spawn(
-                student_bytes, _params("student"), _EMOTION_3DMM_NORM, return_flow=True,
-                seg_params=seg_params)
+                student_bytes, _params("student"), _EMOTION_3DMM_NORM, return_flow=True)
             student_codes_call = run_deca_codes.spawn(student_bytes)
             student_flow_call = run_face_flow.spawn(student_bytes)
             teacher_flow_call = None if (driving_bytes[:2] == b'\xff\xd8' or driving_bytes[:4] == b'\x89PNG') \
@@ -2985,13 +2937,9 @@ def run_pipeline(job_id: str, source_bytes: bytes, driving_bytes: bytes, student
                     return ""
             _t_flow = _flow_or_empty(teacher_flow_call if has_eval else None)
             _s_flow = _flow_or_empty(student_flow_call if has_eval else None)
-            evaluations[f"inputs_{job_id}"] = json.dumps({
-                "teacher_segments": emotion_json, "student_segments": student_emotion_json,
-                "teacher_flow": _t_flow, "student_flow": _s_flow,
-            })
             expr_call     = run_expression_scoring.spawn(
                 teacher_codes_json, student_codes_json, emotion_json, student_emotion_json,
-                _t_flow, _s_flow, scoring_params_json)
+                _t_flow, _s_flow)
 
             perf3d_call = None
             if teacher_codes_json != "{}" and student_codes_json != "{}":
@@ -3063,15 +3011,8 @@ async def start_process(
     source:  UploadFile = File(...,  description="Source portrait image (JPG/PNG)"),
     driving: UploadFile = File(...,  description="Driving video (MP4) or driving image (JPG/PNG)"),
     student: UploadFile = File(None, description="Student video (MP4) for evaluation (optional)"),
-    params:  str = Form("", description='JSON {"segmentation": {...}, "scoring": {...}} (optional)'),
 ):
     job_id    = uuid.uuid4().hex[:8]
-    try:
-        job_params = json.loads(params) if params else {}
-        if not isinstance(job_params, dict):
-            job_params = {}
-    except Exception:
-        job_params = {}
     src_bytes = await source.read()
     drv_bytes = await driving.read()
     stu_bytes = await student.read() if student else b""
@@ -3080,9 +3021,9 @@ async def start_process(
 
     drv_is_image = drv_bytes[:2] == b'\xff\xd8' or drv_bytes[:4] == b'\x89PNG'
     if drv_is_image:
-        run_pipeline.spawn(job_id, src_bytes, drv_bytes, stu_bytes, job_params)
+        run_pipeline.spawn(job_id, src_bytes, drv_bytes, stu_bytes)
     else:
-        run_chunked_pipeline.spawn(job_id, src_bytes, drv_bytes, stu_bytes, job_params)
+        run_chunked_pipeline.spawn(job_id, src_bytes, drv_bytes, stu_bytes)
 
     return {
         "job_id": job_id,
@@ -3095,16 +3036,9 @@ async def start_process(
 async def evaluate_practice(
     job_id: str,
     student: UploadFile = File(..., description="New practice video (MP4) for the same 4D model"),
-    params:  str = Form("", description='JSON {"segmentation": {...}, "scoring": {...}} (optional)'),
 ):
     if await results.get.aio(f"vr_{job_id}") is None:
         return JSONResponse({"error": "No finished 4D model for this job"}, status_code=404)
-    try:
-        job_params = json.loads(params) if params else {}
-        if not isinstance(job_params, dict):
-            job_params = {}
-    except Exception:
-        job_params = {}
     stu_bytes = await student.read()
     if not stu_bytes:
         return JSONResponse({"error": "Empty practice video"}, status_code=400)
@@ -3120,7 +3054,7 @@ async def evaluate_practice(
         await jobs.put.aio(job_id, st)
     except Exception:
         pass
-    await run_deferred_video_evaluation.spawn.aio(job_id, stu_bytes, job_params)
+    await run_deferred_video_evaluation.spawn.aio(job_id, stu_bytes)
     return {"job_id": job_id, "has_evaluation": True}
 
 
@@ -3225,45 +3159,6 @@ async def get_evaluation(job_id: str):
     if data is None:
         return JSONResponse({"error": "Evaluation not ready or not found"}, status_code=404)
     return JSONResponse(json.loads(data))
-
-
-@web.get("/params/defaults")
-async def get_param_defaults():
-    try:
-        scoring = json.loads(await scoring_param_defaults.remote.aio())
-    except Exception:
-        scoring = {}
-    return {"segmentation": DEFAULT_SEG_PARAMS, "scoring": scoring}
-
-
-@web.post("/rescore/{job_id}")
-async def rescore(job_id: str, request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    scoring = body.get("scoring", body) if isinstance(body, dict) else {}
-    inp = await evaluations.get.aio(f"inputs_{job_id}")
-    if inp is None:
-        return JSONResponse({"error": "No stored assessment inputs for this job"}, status_code=404)
-    inp = json.loads(inp)
-    try:
-        cd = json.loads(await codes.get.aio(job_id) or "{}")
-    except Exception:
-        cd = {}
-    out = await run_expression_scoring.remote.aio(
-        json.dumps(cd.get("teacher") or {}), json.dumps(cd.get("student") or {}),
-        inp.get("teacher_segments") or "[]", inp.get("student_segments") or "[]",
-        inp.get("teacher_flow") or "", inp.get("student_flow") or "",
-        json.dumps(scoring))
-    expr = json.loads(out)
-    data = await evaluations.get.aio(job_id)
-    if data is not None:
-        payload = json.loads(data)
-        payload["expression"] = expr
-        payload.setdefault("params", {})["scoring"] = scoring
-        await evaluations.put.aio(job_id, json.dumps(payload))
-    return JSONResponse(expr)
 
 
 @web.post("/run-emotion-detection")

@@ -57,7 +57,7 @@ function RegionCompare({ rc }) {
 const REPORT_COLORS = { good: '#15803d', fair: '#a16207', poor: '#c81e1e', none: '#596073' }
 const reportColor10 = (v) => REPORT_COLORS[band10(v)]
 
-export default function EvaluationPanel({ result, jobId, onSeekToSegment, onClose, onOpenSettings }) {
+export default function EvaluationPanel({ result, jobId, onSeekToSegment, onClose }) {
   const [tab, setTab] = useState('identity')
   const [expanded, setExpanded] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -342,10 +342,6 @@ export default function EvaluationPanel({ result, jobId, onSeekToSegment, onClos
       <div className="eval-header">
         <span className="eval-title">Evaluation</span>
         <div className="eval-header-actions">
-          {onOpenSettings && (
-            <button className="eval-dl-btn" onClick={onOpenSettings}
-                    title="Change the assessment settings and re-score this job">⚙ Settings</button>
-          )}
           <div className="eval-export">
             <button className="eval-dl-btn" onClick={() => setMenuOpen(o => !o)}>
               ⬇ Export ▾

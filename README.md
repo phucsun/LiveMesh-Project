@@ -101,16 +101,14 @@ Open http://localhost:5173. Without `VITE_API_URL`, the app runs on a demo scene
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/process` | Start a job. Form fields: `source` (portrait), `driving` (video), optional `student` (practice video), optional `params` (JSON) |
+| POST | `/process` | Start a job. Form fields: `source` (portrait), `driving` (video), optional `student` (practice video) |
 | POST | `/evaluate/{job_id}` | Assess a new practice video against an existing 4D model |
-| POST | `/rescore/{job_id}` | Recompute the scores with other parameters, without repeating the GPU work |
 | GET | `/status/{job_id}` | Job status and progress |
 | GET | `/result/{job_id}` | Mesh sequence (`mesh_sequence.bin`) |
 | GET | `/lp_video/{job_id}` | Reenacted video |
 | GET | `/emotions/{job_id}` | Expression segments |
 | GET | `/evaluation/{job_id}` | Identity, 2D and 3D scores |
 | GET | `/codes/{job_id}` | FLAME parameters of the reenacted and practice videos |
-| GET | `/params/defaults` | Default segmentation and scoring parameters |
 | GET | `/health` | Health check |
 
 Per-chunk results are available at `/result/{job_id}/chunk/{i}`, `/lp_video/{job_id}/chunk/{i}` and `/emotions/{job_id}/chunk/{i}`.

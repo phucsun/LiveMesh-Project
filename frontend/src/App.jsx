@@ -4,7 +4,6 @@ import Controls from './components/Controls'
 import EmotionOverlay from './components/EmotionOverlay'
 import ScoreWidget from './components/ScoreWidget'
 import EvaluationPanel from './components/EvaluationPanel'
-import ParamsPanel, { loadStoredParams, storeParams } from './components/ParamsPanel'
 import { getMockScene } from './mock/generateMockScene'
 import { loadBinFromFile, parseBin, appendEmotionTrailer, mergeSceneChunks, mergeBinChunks } from './utils/loadBin'
 import API_URL from './config'
@@ -83,13 +82,12 @@ async function resolvePortrait(sourceFile, studentFile, drivingFile) {
 }
 
 async function runRealPipeline(apiUrl, sourceFile, drivingFile, studentFile,
-                               onProgress, onStage, onLpVideo, onProgressiveScene, analysisParams) {
+                               onProgress, onStage, onLpVideo, onProgressiveScene) {
   onStage('Uploading files...'); onProgress(2)
   const form = new FormData()
   form.append('source',  sourceFile)
   form.append('driving', drivingFile)
   if (studentFile) form.append('student', studentFile)
-  if (analysisParams) form.append('params', JSON.stringify(analysisParams))
 
   const res = await fetch(`${apiUrl}/process`, { method: 'POST', body: form })
   if (!res.ok) throw new Error(`Upload failed: ${res.status} ${res.statusText}`)
@@ -343,30 +341,6 @@ export default function App() {
   const [evalOpen,         setEvalOpen]         = useState(false)
   const evalPollRef = useRef(null)
 
-  const [analysisParams, setAnalysisParamsState] = useState(loadStoredParams)
-  const [paramsOpen,     setParamsOpen]     = useState(false)
-  const [rescoreBusy,    setRescoreBusy]    = useState(false)
-  const setAnalysisParams = (p) => { setAnalysisParamsState(p); storeParams(p) }
-  const rescoreJob = async () => {
-    if (!API_URL || !currentJobId) return
-    setRescoreBusy(true)
-    try {
-      const r = await fetch(`${API_URL}/rescore/${currentJobId}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scoring: analysisParams.scoring }),
-      })
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
-      const expr = await r.json()
-      setEvaluationResult(prev => prev ? { ...prev, expression: expr,
-        params: { ...(prev.params || {}), scoring: analysisParams.scoring } } : prev)
-      setParamsOpen(false)
-    } catch (err) {
-      alert(`Re-scoring failed: ${err.message}`)
-    } finally {
-      setRescoreBusy(false)
-    }
-  }
-
   const pollEvaluation = (jobId) => {
     if (evalPollRef.current) { clearInterval(evalPollRef.current); evalPollRef.current = null }
     const fetchEval = async () => {
@@ -397,7 +371,6 @@ export default function App() {
     if (!API_URL || !currentJobId || !file) return
     const form = new FormData()
     form.append('student', file)
-    form.append('params', JSON.stringify(analysisParams))
     setEvalPending(true)
     setEvaluationResult(prev => prev ? { ...prev, expression: undefined } : prev)
     try {
@@ -690,7 +663,6 @@ export default function App() {
             setSceneData(progressive)
             setEmotionTags(progressive.emotionTags || [])
           },
-          analysisParams,
         )
         data        = binData
         emotionTags = tags ?? []
@@ -888,11 +860,6 @@ export default function App() {
             : <span style={{ fontSize: 10 }}>▶</span>}
           Run
         </button>
-        <button
-          className="topbar-action-btn"
-          onClick={() => setParamsOpen(true)}
-          title="Analysis settings (segment formation and assessment)"
-        >⚙</button>
 
         {status !== 'idle' && (
           <div className="topbar-progress-group">
@@ -1130,7 +1097,6 @@ export default function App() {
                   jobId={currentJobId}
                   onSeekToSegment={handleSeekToSegment}
                   onClose={() => setEvalOpen(false)}
-                  onOpenSettings={() => setParamsOpen(true)}
                 />
               </aside>
             )}
@@ -1154,15 +1120,6 @@ export default function App() {
         </div>
       </div>
 
-      {paramsOpen && (
-        <ParamsPanel
-          params={analysisParams}
-          onChange={setAnalysisParams}
-          onClose={() => setParamsOpen(false)}
-          onRescore={hasApi && currentJobId && evaluationResult ? rescoreJob : null}
-          rescoreBusy={rescoreBusy}
-        />
-      )}
     </div>
   )
 }
